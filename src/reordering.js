@@ -1,4 +1,4 @@
-import { getBidiCharType, TRAILING_TYPES } from './charTypes.js'
+import { getBidiCharTypeAt, TRAILING_TYPES } from './charTypes.js'
 import { getMirroredCharacter } from './mirroring.js'
 
 /**
@@ -15,6 +15,10 @@ export function getReorderSegments(string, embeddingLevelsResult, start, end) {
   start = Math.max(0, start == null ? 0 : +start)
   end = Math.min(strLen - 1, end == null ? strLen - 1 : +end)
 
+  // Ignore an incomplete pair at either boundary of the selected line.
+  if (start > 0 && string.codePointAt(start - 1) > 0xffff) start++
+  if (end < strLen - 1 && string.codePointAt(end) > 0xffff) end--
+
   const segments = []
   embeddingLevelsResult.paragraphs.forEach(paragraph => {
     const lineStart = Math.max(start, paragraph.start)
@@ -25,8 +29,8 @@ export function getReorderSegments(string, embeddingLevelsResult, start, end) {
 
       // 3.4 L1.4: Reset any sequence of whitespace characters and/or isolate formatting characters at the
       // end of the line to the paragraph level.
-      for (let i = lineEnd; i >= lineStart && (getBidiCharType(string[i]) & TRAILING_TYPES); i--) {
-        lineLevels[i] = paragraph.level
+      for (let i = lineEnd; i >= lineStart && (getBidiCharTypeAt(string, i) & TRAILING_TYPES); i--) {
+        lineLevels[i - lineStart] = paragraph.level
       }
 
       // L2. From the highest level found in the text to the lowest odd level on each line, including intermediate levels
@@ -53,7 +57,25 @@ export function getReorderSegments(string, embeddingLevelsResult, start, end) {
       }
     }
   })
-  return segments
+  if (!segments.length || !/[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(string)) {
+    return segments
+  }
+
+  // A code-unit reversal also reverses the two units within a pair. Cancel
+  // that effect before L2 for pairs covered by an odd number of reversals.
+  const parityChanges = new Uint8Array(strLen + 1)
+  for (let i = 0; i < segments.length; i++) {
+    const [first, last] = segments[i]
+    parityChanges[first] ^= 1
+    parityChanges[last + 1] ^= 1
+  }
+  const pairCorrections = []
+  let parity = 0
+  for (let i = start; i < end; i++) {
+    parity ^= parityChanges[i]
+    if (parity && string.codePointAt(i) > 0xffff) pairCorrections.push([i, i + 1])
+  }
+  return pairCorrections.concat(segments)
 }
 
 /**
@@ -65,12 +87,16 @@ export function getReorderSegments(string, embeddingLevelsResult, start, end) {
  */
 export function getReorderedString(string, embedLevelsResult, start, end) {
   const indices = getReorderedIndices(string, embedLevelsResult, start, end)
-  const chars = [...string]
-  indices.forEach((charIndex, i) => {
-    chars[i] = (
-      (embedLevelsResult.levels[charIndex] & 1) ? getMirroredCharacter(string[charIndex]) : null
-    ) || string[charIndex]
-  })
+  const chars = []
+  for (let i = 0; i < indices.length; i++) {
+    const index = indices[i]
+    let char = string[index]
+    if (string.codePointAt(index) > 0xffff && indices[i + 1] === index + 1) {
+      char = string.slice(index, index + 2)
+      i++
+    }
+    chars.push(((embedLevelsResult.levels[index] & 1) && getMirroredCharacter(char)) || char)
+  }
   return chars.join('')
 }
 

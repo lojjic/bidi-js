@@ -66,8 +66,14 @@ function parseData () {
  * @return {number}
  */
 function getBidiCharType (char) {
+  return getBidiCharTypeAt(char, 0)
+}
+
+// A UTF-16 line offset can address the second unit of a supplementary character.
+function getBidiCharTypeAt (string, index) {
   parseData()
-  return map.get(char.codePointAt(0)) || TYPES.L
+  const start = index > 0 && string.codePointAt(index - 1) > 0xffff ? index - 1 : index
+  return map.get(string.codePointAt(start)) || TYPES.L
 }
 
 /**
@@ -81,6 +87,7 @@ function getBidiCharTypeName(char) {
 
 export {
   getBidiCharType,
+  getBidiCharTypeAt,
   getBidiCharTypeName,
   TYPES,
   TYPES_TO_NAMES,

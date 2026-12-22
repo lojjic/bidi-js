@@ -1,11 +1,11 @@
-# BidiTest-13.0.0.txt
-# Date: 2019-09-08, 23:30:56 GMT
-# © 2019 Unicode®, Inc.
+# BidiTest-18.0.0.txt
+# Date: 2026-02-03, 23:09:43 GMT
+# © 2026 Unicode®, Inc.
 # Unicode and the Unicode Logo are registered trademarks of Unicode, Inc. in the U.S. and other countries.
-# For terms of use, see http://www.unicode.org/terms_of_use.html
+# For terms of use and license, see https://www.unicode.org/terms_of_use.html
 #
 # Unicode Character Database
-#   For documentation, see http://www.unicode.org/reports/tr44/
+#   For documentation, see https://www.unicode.org/reports/tr44/
 #
 # This file provides a conformance test for UBA (Unicode Bidi Algorithm) implementations.
 # It is designed to be reasonably compact, and yet provide a thorough test of all cases up to
@@ -66,7 +66,9 @@
 #   @Reorder:    3 1
 #
 # A data line has the following format:
+
 # <input> ; <bitset>
+
 #   <input>  =      An ordered list of BIDI property values
 #   <bitset> =      A hex bitset for paragraph levels (P): 1 = auto-LTR, 2 = LTR, 4 = RTL
 #                   Auto-LTR (standard BIDI) uses the first L/R/AL character, and is LTR if none is found.

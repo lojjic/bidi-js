@@ -1,3 +1,4 @@
+const { runRegressionTests } = require('./regressions.js')
 const { runBidiTest } = require('./BidiTest.js')
 const { runBidiCharacterTest } = require('./BidiCharacterTest.js')
 
@@ -20,6 +21,7 @@ const bidi = bidiFactory()
 
 console.log('Running test suite on build file...')
 const results = [
+  runRegressionTests(bidi),
   runBidiTest(bidi),
   runBidiCharacterTest(bidi)
 ]
