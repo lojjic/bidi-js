@@ -9,6 +9,33 @@ import {
 } from './charTypes.js'
 import { closingToOpeningBracket, getCanonicalBracket, openingToClosingBracket } from './brackets.js'
 
+/**
+ * P2-P3 and X5c. Identify the first strong direction in each paragraph
+ * and isolate with one pass. Nested isolates contribute to their own
+ * scope only, including isolates that remain open at a paragraph break.
+ * @param {Uint32Array} types
+ * @returns {Uint8Array} Values 0 (none), 1 (L), or 2 (R/AL) at scope starts.
+ */
+function firstStrongDirections(types) {
+  const directions = new Uint8Array(types.length + 1)
+  const starts = [0]
+  for (let i = 0; i < types.length; i++) {
+    const type = types[i]
+    if (type & ISOLATE_INIT_TYPES) {
+      starts.push(i + 1)
+    } else if (type === TYPES.PDI && starts.length > 1) {
+      starts.pop()
+    } else if (type === TYPES.B) {
+      starts.length = 1
+      starts[0] = i + 1
+    } else if (type & STRONG_TYPES) {
+      const start = starts[starts.length - 1]
+      if (directions[start] === 0) directions[start] = type === TYPES.L ? 1 : 2
+    }
+  }
+  return directions
+}
+
 // Local type aliases
 const {
   L: TYPE_L,
@@ -52,6 +79,35 @@ const {
  * @return {GetEmbeddingLevelsResult}
  */
 export function getEmbeddingLevels (string, baseDirection) {
+  // BMP characters already occupy one UTF-16 unit each.
+  if (!/[\uD800-\uDBFF][\uDC00-\uDFFF]/.test(string)) {
+    return resolveEmbeddingLevels(string, baseDirection)
+  }
+
+  const characters = Array.from(string)
+  const resolved = resolveEmbeddingLevels(characters, baseDirection)
+  const offsets = new Uint32Array(characters.length + 1)
+  const levels = new Uint8Array(string.length)
+  let offset = 0
+  for (let i = 0; i < characters.length; i++) {
+    offsets[i] = offset
+    const end = offset + characters[i].length
+    levels.fill(resolved.levels[i], offset, end)
+    offset = end
+  }
+  offsets[characters.length] = offset
+  return {
+    levels,
+    paragraphs: resolved.paragraphs.map(({start, end, level}) => ({
+      start: offsets[start],
+      end: offsets[end + 1] - 1,
+      level
+    }))
+  }
+}
+
+// Once paragraph resolution starts, each index addresses a whole code point.
+function resolveEmbeddingLevels (string, baseDirection) {
   const MAX_DEPTH = 125
 
   // Start by mapping all characters to their unicode type, as a bitmask integer
@@ -59,6 +115,7 @@ export function getEmbeddingLevels (string, baseDirection) {
   for (let i = 0; i < string.length; i++) {
     charTypes[i] = getBidiCharType(string[i])
   }
+  const autoDirections = firstStrongDirections(charTypes)
 
   const charTypeCounts = new Map() //will be cleared at start of each paragraph
   function changeCharType(i, type) {
@@ -87,7 +144,7 @@ export function getEmbeddingLevels (string, baseDirection) {
         start: i,
         end: string.length - 1,
         // 3.3.1 P2-P3: Determine the paragraph level
-        level: baseDirection === 'rtl' ? 1 : baseDirection === 'ltr' ? 0 : determineAutoEmbedLevel(i, false)
+        level: baseDirection === 'rtl' ? 1 : baseDirection === 'ltr' ? 0 : autoDirections[i] === 2 ? 1 : 0
       })
     }
     if (charTypes[i] & TYPE_B) {
@@ -160,7 +217,7 @@ export function getEmbeddingLevels (string, baseDirection) {
         else if (charType & ISOLATE_INIT_TYPES) {
           // X5c - FSI becomes either RLI or LRI
           if (charType & TYPE_FSI) {
-            charType = determineAutoEmbedLevel(i + 1, true) === 1 ? TYPE_RLI : TYPE_LRI
+            charType = autoDirections[i + 1] === 2 ? TYPE_RLI : TYPE_LRI
           }
 
           embedLevels[i] = stackTop._level
@@ -246,16 +303,13 @@ export function getEmbeddingLevels (string, baseDirection) {
     // Compute the set of isolating run sequences as specified by BD13
     const levelRuns = []
     let currentRun = null
-    let isolationLevel = 0
+    const pdiRuns = new Map()
     for (let i = paragraph.start; i <= paragraph.end; i++) {
       const charType = charTypes[i]
       if (!(charType & BN_LIKE_TYPES)) {
         const lvl = embedLevels[i]
         const isIsolInit = charType & ISOLATE_INIT_TYPES
         const isPDI = charType === TYPE_PDI
-        if (isIsolInit) {
-          isolationLevel++
-        }
         if (currentRun && lvl === currentRun._level) {
           currentRun._end = i
           currentRun._endsWithIsolInit = isIsolInit
@@ -267,24 +321,18 @@ export function getEmbeddingLevels (string, baseDirection) {
             _startsWithPDI: isPDI,
             _endsWithIsolInit: isIsolInit
           })
-        }
-        if (isPDI) {
-          isolationLevel--
+          if (isPDI) pdiRuns.set(i, currentRun)
         }
       }
     }
     const isolatingRunSeqs = [] // [{seqIndices: [], sosType: L|R, eosType: L|R}]
     for (let runIdx = 0; runIdx < levelRuns.length; runIdx++) {
       const run = levelRuns[runIdx]
-      if (!run._startsWithPDI || (run._startsWithPDI && !isolationPairs.has(run._start))) {
+      if (!run._startsWithPDI || !isolationPairs.has(run._start)) {
         const seqRuns = [currentRun = run]
         for (let pdiIndex; currentRun && currentRun._endsWithIsolInit && (pdiIndex = isolationPairs.get(currentRun._end)) != null;) {
-          for (let i = runIdx + 1; i < levelRuns.length; i++) {
-            if (levelRuns[i]._start === pdiIndex) {
-              seqRuns.push(currentRun = levelRuns[i])
-              break
-            }
-          }
+          currentRun = pdiRuns.get(pdiIndex)
+          if (currentRun) seqRuns.push(currentRun)
         }
         // build flat list of indices across all runs:
         const seqIndices = []
@@ -295,16 +343,16 @@ export function getEmbeddingLevels (string, baseDirection) {
           }
         }
         // determine the sos/eos types:
-        let firstLevel = embedLevels[seqIndices[0]]
+        const firstLevel = embedLevels[seqIndices[0]]
         let prevLevel = paragraph.level
-        for (let i = seqIndices[0] - 1; i >= 0; i--) {
+        for (let i = seqIndices[0] - 1; i >= paragraph.start; i--) {
           if (!(charTypes[i] & BN_LIKE_TYPES)) { //5.2
             prevLevel = embedLevels[i]
             break
           }
         }
         const lastIndex = seqIndices[seqIndices.length - 1]
-        let lastLevel = embedLevels[lastIndex]
+        const lastLevel = embedLevels[lastIndex]
         let nextLevel = paragraph.level
         if (!(charTypes[lastIndex] & ISOLATE_INIT_TYPES)) {
           for (let i = lastIndex + 1; i <= paragraph.end; i++) {
@@ -327,7 +375,7 @@ export function getEmbeddingLevels (string, baseDirection) {
       const { _seqIndices: seqIndices, _sosType: sosType, _eosType: eosType } = isolatingRunSeqs[seqIdx]
       /**
        * All the level runs in an isolating run sequence have the same embedding level.
-       * 
+       *
        * DO NOT change any `embedLevels[i]` within the current scope.
        */
       const embedDirection = ((embedLevels[seqIndices[0]]) & 1) ? TYPE_R : TYPE_L;
@@ -356,19 +404,12 @@ export function getEmbeddingLevels (string, baseDirection) {
       // W2. Search backward from each instance of a European number until the first strong type (R, L, AL, or sos)
       // is found. If an AL is found, change the type of the European number to Arabic number.
       if (charTypeCounts.get(TYPE_EN)) {
+        let previousStrong = sosType
         for (let si = 0; si < seqIndices.length; si++) {
           const i = seqIndices[si]
-          if (charTypes[i] & TYPE_EN) {
-            for (let sj = si - 1; sj >= -1; sj--) {
-              const prevCharType = sj === -1 ? sosType : charTypes[seqIndices[sj]]
-              if (prevCharType & STRONG_TYPES) {
-                if (prevCharType === TYPE_AL) {
-                  changeCharType(i, TYPE_AN)
-                }
-                break
-              }
-            }
-          }
+          const type = charTypes[i]
+          if (type & STRONG_TYPES) previousStrong = type
+          else if (type === TYPE_EN && previousStrong === TYPE_AL) changeCharType(i, TYPE_AN)
         }
       }
 
@@ -469,7 +510,7 @@ export function getEmbeddingLevels (string, baseDirection) {
         const STRONG_TYPES_FOR_N_STEPS = R_TYPES_FOR_N_STEPS | TYPE_L
 
         // * Identify the bracket pairs in the current isolating run sequence according to BD16.
-        const bracketPairs = []
+        const bracketPairs = new Map()
         {
           const openerStack = []
           for (let si = 0; si < seqIndices.length; si++) {
@@ -495,7 +536,7 @@ export function getEmbeddingLevels (string, baseDirection) {
                     stackChar === closingToOpeningBracket(getCanonicalBracket(char)) ||
                     openingToClosingBracket(getCanonicalBracket(stackChar)) === char
                   ) {
-                    bracketPairs.push([openerStack[stackIdx].seqIndex, si])
+                    bracketPairs.set(openerStack[stackIdx].seqIndex, si)
                     openerStack.length = stackIdx //pop the matching bracket and all following
                     break
                   }
@@ -503,11 +544,11 @@ export function getEmbeddingLevels (string, baseDirection) {
               }
             }
           }
-          bracketPairs.sort((a, b) => a[0] - b[0])
         }
         // * For each bracket-pair element in the list of pairs of text positions
-        for (let pairIdx = 0; pairIdx < bracketPairs.length; pairIdx++) {
-          const [openSeqIdx, closeSeqIdx] = bracketPairs[pairIdx]
+        for (let openSeqIdx = 0; openSeqIdx < seqIndices.length; openSeqIdx++) {
+          const closeSeqIdx = bracketPairs.get(openSeqIdx)
+          if (closeSeqIdx === undefined) continue
           // a. Inspect the bidirectional types of the characters enclosed within the bracket pair.
           // b. If any strong type (either L or R) matching the embedding direction is found, set the type for both
           // brackets in the pair to match the embedding direction.
@@ -547,27 +588,17 @@ export function getEmbeddingLevels (string, baseDirection) {
           }
           if (useStrongType) {
             charTypes[seqIndices[openSeqIdx]] = charTypes[seqIndices[closeSeqIdx]] = useStrongType
-            // * Any number of characters that had original bidirectional character type NSM prior to the application
-            // of W1 that immediately follow a paired bracket which changed to L or R under N0 should change to match
-            // the type of their preceding bracket.
-            if (useStrongType !== embedDirection) {
-              for (let si = openSeqIdx + 1; si < seqIndices.length; si++) {
-                if (!(charTypes[seqIndices[si]] & BN_LIKE_TYPES)) {
-                  if (getBidiCharType(string[seqIndices[si]]) & TYPE_NSM) {
-                    charTypes[seqIndices[si]] = useStrongType
-                  }
-                  break
-                }
-              }
-            }
-            if (useStrongType !== embedDirection) {
-              for (let si = closeSeqIdx + 1; si < seqIndices.length; si++) {
-                if (!(charTypes[seqIndices[si]] & BN_LIKE_TYPES)) {
-                  if (getBidiCharType(string[seqIndices[si]]) & TYPE_NSM) {
-                    charTypes[seqIndices[si]] = useStrongType
-                  }
-                  break
-                }
+            // N0 also assigns the bracket's type to each original NSM that
+            // immediately follows it, ignoring formatting removed by X9.
+            const bracketIndices = [openSeqIdx, closeSeqIdx]
+            for (let i = 0; i < bracketIndices.length; i++) {
+              const bracket = bracketIndices[i]
+              for (let si = bracket + 1; si < seqIndices.length; si++) {
+                const index = seqIndices[si]
+                const originalType = getBidiCharType(string[index])
+                if (originalType & BN_LIKE_TYPES) continue
+                if (originalType !== TYPE_NSM) break
+                charTypes[index] = useStrongType
               }
             }
           }
@@ -630,16 +661,20 @@ export function getEmbeddingLevels (string, baseDirection) {
       // 5.2: Resolve any LRE, RLE, LRO, RLO, PDF, or BN to the level of the preceding character if there is one,
       // and otherwise to the base level.
       if (type & BN_LIKE_TYPES) {
-        embedLevels[i] = i === 0 ? paragraph.level : embedLevels[i - 1]
+        embedLevels[i] = i === paragraph.start ? paragraph.level : embedLevels[i - 1]
       }
 
-      // 3.4 L1.1-4: Reset the embedding level of segment/paragraph separators, and any sequence of whitespace or
-      // isolate formatting characters preceding them or the end of the paragraph, to the paragraph level.
-      // NOTE: this will also need to be applied to each individual line ending after line wrapping occurs.
-      if (i === paragraph.end || getBidiCharType(string[i]) & (TYPE_S | TYPE_B)) {
-        for (let j = i; j >= 0 && (getBidiCharType(string[j]) & TRAILING_TYPES); j--) {
-          embedLevels[j] = paragraph.level
-        }
+    }
+
+    // L1. Reset separators and trailing whitespace to the paragraph level. Each
+    // trailing sequence is visited once, including when tabs occur consecutively.
+    let trailingStart = paragraph.start
+    for (let i = paragraph.start; i <= paragraph.end; i++) {
+      const type = getBidiCharType(string[i])
+      if (!(type & TRAILING_TYPES)) trailingStart = i + 1
+      if (i === paragraph.end || (type & (TYPE_S | TYPE_B))) {
+        embedLevels.fill(paragraph.level, trailingStart, i + 1)
+        trailingStart = i + 1
       }
     }
   }
@@ -649,42 +684,5 @@ export function getEmbeddingLevels (string, baseDirection) {
   return {
     levels: embedLevels,
     paragraphs
-  }
-
-  function determineAutoEmbedLevel (start, isFSI) {
-    // 3.3.1 P2 - P3
-    for (let i = start; i < string.length; i++) {
-      const charType = charTypes[i]
-      if (charType & (TYPE_R | TYPE_AL)) {
-        return 1
-      }
-      if ((charType & (TYPE_B | TYPE_L)) || (isFSI && charType === TYPE_PDI)) {
-        return 0
-      }
-      if (charType & ISOLATE_INIT_TYPES) {
-        const pdi = indexOfMatchingPDI(i)
-        i = pdi === -1 ? string.length : pdi
-      }
-    }
-    return 0
-  }
-
-  function indexOfMatchingPDI (isolateStart) {
-    // 3.1.2 BD9
-    let isolationLevel = 1
-    for (let i = isolateStart + 1; i < string.length; i++) {
-      const charType = charTypes[i]
-      if (charType & TYPE_B) {
-        break
-      }
-      if (charType & TYPE_PDI) {
-        if (--isolationLevel === 0) {
-          return i
-        }
-      } else if (charType & ISOLATE_INIT_TYPES) {
-        isolationLevel++
-      }
-    }
-    return -1
   }
 }

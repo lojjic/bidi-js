@@ -18,10 +18,17 @@ module.exports.runBidiCharacterTest = function (bidi) {
 
   lines.forEach((line, lineIdx) => {
     if (line && !line.startsWith('#')) {
-      let [input, paraDir, , expectedLevels, expectedOrder] = line.split(';')
+      let [input, paraDir, paragraphLevel, expectedLevels, expectedOrder] = line.split(';')
 
       const inputOrig = input
-      input = input.split(' ').map(d => String.fromCodePoint(parseInt(d, 16))).join('')
+      const characters = input.split(' ').map(d => String.fromCodePoint(parseInt(d, 16)))
+      input = characters.join('')
+      const offsets = []
+      const characterIndices = []
+      for (let i = 0; i < characters.length; i++) {
+        offsets.push(characterIndices.length)
+        for (let j = 0; j < characters[i].length; j++) characterIndices.push(i)
+      }
       paraDir = paraDir === '0' ? 'ltr' : paraDir === '1' ? 'rtl' : 'auto'
 
       if (testFilter && testFilter(lineIdx + 1, paraDir) === false) return
@@ -32,40 +39,49 @@ module.exports.runBidiCharacterTest = function (bidi) {
       const start = performance.now()
       const embedLevelsResult = bidi.getEmbeddingLevels(input, paraDir)
       const {levels, paragraphs} = embedLevelsResult
-      let reordered = bidi.getReorderedIndices(input, embedLevelsResult)
+      const reorderedUnits = bidi.getReorderedIndices(input, embedLevelsResult)
       totalTime += performance.now() - start
 
-      reordered = reordered.filter(i => expectedLevels[i] !== 'x') //those with indeterminate level are ommitted
+      // The corpus uses code-point indices and the public API uses UTF-16 units.
+      let ok = characters.length === expectedLevels.length &&
+        levels.length === input.length && reorderedUnits.length === input.length &&
+        paragraphs.length === 1 && paragraphs[0].level === Number(paragraphLevel)
+      for (let unit = 0; ok && unit < levels.length; unit++) {
+        const expected = expectedLevels[characterIndices[unit]]
+        if (expected !== 'x' && levels[unit] !== expected) ok = false
+      }
 
-      let ok = expectedLevels.length === levels.length && paragraphs.length === 1
-      if (ok) {
-        for (let i = 0; i < expectedLevels.length; i++) {
-          if (expectedLevels[i] !== 'x' && expectedLevels[i] !== levels[i]) {
-            ok = false
-            break
-          }
+      const reordered = []
+      for (let i = 0; i < reorderedUnits.length;) {
+        const offset = reorderedUnits[i]
+        const index = characterIndices[offset]
+        if (index === undefined || offsets[index] !== offset) {
+          ok = false
+          break
         }
-      }
-      if (ok) {
-        for (let i = 0; i < reordered.length; i++) {
-          if (reordered[i] !== expectedOrder[i]) {
-            ok = false
-            break
-          }
+        const width = characters[index].length
+        if (width === 2 && reorderedUnits[i + 1] !== offset + 1) {
+          ok = false
+          break
         }
+        // Code points whose levels are marked x are omitted by the corpus.
+        if (expectedLevels[index] !== 'x') reordered.push(index)
+        i += width
       }
+      ok = ok && reordered.length === expectedOrder.length &&
+        reordered.every((index, i) => index === expectedOrder[i])
 
       testCount++
       if (ok) {
         passCount++
       } else {
         if (++failCount <= BAIL_COUNT) {
-          const types = input.split('').map(ch => bidi.getBidiCharTypeName(ch))
+          const types = characters.map(ch => bidi.getBidiCharTypeName(ch))
           console.error(`Test on line ${lineIdx + 1}, direction "${paraDir}":
   Input codes:     ${inputOrig}
   Input Types:     ${mapToColumns(types, 5)}
   Expected levels: ${mapToColumns(expectedLevels, 5)}
-  Received levels: ${mapToColumns(levels, 5)}
+  Received levels: ${mapToColumns(offsets.map(offset => levels[offset]), 5)}
   Expected order:  ${mapToColumns(expectedOrder, 4)}
   Received order:  ${mapToColumns(reordered, 4)}`)
           //  Chars:    ${mapToColumns(input.split(''), 5)}

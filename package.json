@@ -11,6 +11,7 @@
   },
   "scripts": {
     "build": "rollup -c rollup.config.js",
+    "generate-data": "node scripts/generateBidiData.mjs",
     "test": "npx babel-node --plugins @babel/plugin-transform-modules-commonjs test/runTestsOnSrc.js",
     "test-build": "node test/runTestsOnBuild.js"
   },
@@ -32,6 +33,7 @@
     "/dist",
     "/src",
     "/LICENSE.txt",
+    "/LICENSE-Unicode.txt",
     "/README.md"
   ],
   "dependencies": {

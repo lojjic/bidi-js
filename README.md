@@ -1,6 +1,6 @@
 # bidi-js
 
-This is a pure JavaScript implementation of the [Unicode Bidirectional Algorithm](https://www.unicode.org/reports/tr9/) version 13.0.0. Its goals, in no particular order, are to be:
+This is a pure JavaScript implementation of the [Unicode Bidirectional Algorithm](https://www.unicode.org/reports/tr9/) version 18.0.0. Its goals, in no particular order, are to be:
 
 * Correct
 * Small
@@ -53,9 +53,9 @@ const { levels, paragraphs } = embeddingLevels
 
 The result object `embeddingLevels` will usually be passed to other functions described below. Its contents, should you need to inspect them individually, are:
 
-* `levels` is a `Uint8Array` holding the calculated [bidi embedding levels](https://unicode.org/reports/tr9/#BD2) for each character in the string. The most important thing to know about these levels is that any given character is in a right-to-left scope if its embedding level is an odd number, and left-to-right if it's an even number.
+* `levels` is a `Uint8Array` holding the calculated [bidi embedding levels](https://unicode.org/reports/tr9/#BD2) for each UTF-16 code unit. Both units of a surrogate pair have the same level. The most important thing to know about these levels is that any given character is in a right-to-left scope if its embedding level is an odd number, and left-to-right if it's an even number.
 
-* `paragraphs` is an array of `{start, end, level}` objects, one for each paragraph in the text (paragraphs are separated by explicit breaking characters, not soft line wrapping). The `start` and `end` indices are inclusive, and `level` is the resolved base embedding level of that paragraph.
+* `paragraphs` is an array of `{start, end, level}` objects, one for each paragraph in the text (paragraphs are separated by explicit breaking characters, not soft line wrapping). The `start` and `end` indices are inclusive UTF-16 offsets. The `level` is the resolved base embedding level of that paragraph.
 
 ### Calculate character reorderings
 
@@ -75,7 +75,7 @@ flips.forEach(range => {
 })
 ```
 
-Each "flip" is a range that should be reversed in place; they must all be applied in order.
+Apply each "flip" in order to reverse the inclusive UTF-16 ranges. The complete sequence preserves the order of the two units within each surrogate pair.
 
 Sometimes you don't want to process the whole string at once, but just a particular substring. A common example would be if you've applied line wrapping, in which case you need to process each line individually (in particular this does some special handling for trailing whitespace for each line). For this you can pass the extra `start` and `end` parameters:
 
@@ -98,18 +98,18 @@ Some characters that resolve to right-to-left need to be swapped with their "mir
 ```js
 const mirrored = bidi.getMirroredCharactersMap(
   text,
-  embeddingLevels
+  embeddingLevels.levels
 )
 ```
 
-This returns a `Map` of numeric character indices to replacement characters.
+This returns a `Map` of UTF-16 character offsets to replacement characters.
 
 You can also process just a substring with extra `start` and `end` parameters:
 
 ```js
 const mirrored = bidi.getMirroredCharactersMap(
   text,
-  embeddingLevels,
+  embeddingLevels.levels,
   start,
   end //inclusive
 )

@@ -41,13 +41,15 @@ export function getMirroredCharactersMap(string, embeddingLevels, start, end) {
   end = Math.min(strLen - 1, end == null ? strLen - 1 : +end)
 
   const map = new Map()
-  for (let i = start; i <= end; i++) {
+  for (let i = start; i <= end;) {
+    const width = i < end && string.codePointAt(i) > 0xffff ? 2 : 1
     if (embeddingLevels[i] & 1) { //only odd (rtl) levels
-      const mirror = getMirroredCharacter(string[i])
+      const mirror = getMirroredCharacter(string.slice(i, i + width))
       if (mirror !== null) {
         map.set(i, mirror)
       }
     }
+    i += width
   }
   return map
 }
